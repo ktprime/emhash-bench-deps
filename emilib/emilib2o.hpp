@@ -27,6 +27,7 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <cstdint>
 #include <iterator>
 #include <utility>
 #include <cassert>
@@ -52,6 +53,17 @@
 #else
     #define EMH_LIKELY(condition)   (condition)
     #define EMH_UNLIKELY(condition) (condition)
+#endif
+
+// The probe only pays when it is inlined into the caller's loop: the prefetch and the
+// early exit are worthless as a call. gcc stops inlining it once the translation unit's
+// growth budget is used up, so force it on the lookup hot path.
+#if defined(_MSC_VER)
+    #define EMILIB2O_INLINE __forceinline
+#elif defined(__GNUC__) || defined(__clang__)
+    #define EMILIB2O_INLINE inline __attribute__((always_inline))
+#else
+    #define EMILIB2O_INLINE inline
 #endif
 
 namespace emilib2 {
@@ -161,7 +173,7 @@ public:
     {
         const auto key_hash = _hasher(key);
         main_bucket = size_t(key_hash) & _mask;
-        return (int8_t)(size_t)(key_hash % MAP_BITS) + EFILLED;
+        return fp_from_hash(key_hash);
     }
 
     template<typename UType, typename std::enable_if<std::is_integral<UType>::value, int8_t>::type = 0>
@@ -169,7 +181,22 @@ public:
     {
         const auto key_hash = _hasher(key);
         main_bucket = size_t(key_hash) & _mask;
-        return (int8_t)((size_t)key_hash % MAP_BITS) + EFILLED;
+        return fp_from_hash(key_hash);
+    }
+
+    // Fingerprint folded from the top of the hash while the home bucket comes from the low
+    // bits, so the two are independent (a full-hash % 253 is correlated with the bucket and
+    // makes keys that share a home group share a fingerprint more often). The xor fold keeps
+    // the byte spread for hashes that do not use their top bits (62-bit integer keys),
+    // without a multiply on the lookup path. Range stays [EFILLED, EFILLED + 252].
+    template<typename HashType>
+    static inline int8_t fp_from_hash(HashType key_hash)
+    {
+        uint64_t mixed = (uint64_t)key_hash;
+        if constexpr (sizeof(HashType) < 8)
+            mixed *= UINT64_C(0x9E3779B97F4A7C15);
+        const auto h8 = (size_t)(((mixed >> 56) ^ (mixed >> 32)) & 0xFF);
+        return (int8_t)(h8 - 3 * (h8 >= 253) + (size_t)EFILLED);
     }
 
 
@@ -514,19 +541,19 @@ public:
     // ------------------------------------------------------------
 
     template<typename K=KeyT>
-    iterator find(const K& key) noexcept
+    EMILIB2O_INLINE iterator find(const K& key) noexcept
     {
         return {this, find_filled_bucket(key)};
     }
 
     template<typename K=KeyT>
-    const_iterator find(const K& key) const noexcept
+    EMILIB2O_INLINE const_iterator find(const K& key) const noexcept
     {
         return {this, find_filled_bucket(key)};
     }
 
     template<typename K=KeyT>
-    bool contains(const K& key) const noexcept
+    EMILIB2O_INLINE bool contains(const K& key) const noexcept
     {
         return find_filled_bucket(key) != _num_buckets;
     }
@@ -823,9 +850,9 @@ public:
 
 #if EMH_PSL_ERASE && EMH_PSL_LINEAR
         if (_states[bucket] == State::EEMPTY) {
-            _offset[bucket] = EMPTY_OFFSET; bucket = (bucket - 1) & _mask;
+            _offset[bucket / OFFSET_STEP] = EMPTY_OFFSET; bucket = (bucket - 1) & _mask;
             while (_states[bucket] == State::EDELETE) {
-                set_states(bucket, State::EEMPTY); _offset[bucket] = EMPTY_OFFSET;
+                set_states(bucket, State::EEMPTY); _offset[bucket / OFFSET_STEP] = EMPTY_OFFSET;
                 bucket = (bucket - 1) & _mask;
             }
         }
@@ -1072,7 +1099,7 @@ private:
 
     // Find the main_bucket with this key, or return (size_t)-1
     template<typename K>
-    size_t find_filled_bucket(const K& key) const noexcept
+    EMILIB2O_INLINE size_t find_filled_bucket(const K& key) const noexcept
     {
         size_t main_bucket;
         const auto key_h2 = hash_key2(main_bucket, key);
