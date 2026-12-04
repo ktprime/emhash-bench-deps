@@ -1,7 +1,7 @@
 ///////////////////////// ankerl::unordered_dense::huge_page_allocator /////////////////////////
 
 // An opt-in allocator that puts large blocks on transparent huge pages.
-// Version 5.3.3
+// Version 5.4.0
 // https://github.com/martinus/unordered_dense
 //
 // Licensed under the MIT License <http://opensource.org/licenses/MIT>.
@@ -26,7 +26,8 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-#ifndef ANKERL_UNORDERED_DENSE_HUGE_PAGE_ALLOCATOR_H
+// The guard is named after the library, not after the file's path as llvm-header-guard wants.
+#ifndef ANKERL_UNORDERED_DENSE_HUGE_PAGE_ALLOCATOR_H // NOLINT(llvm-header-guard)
 #define ANKERL_UNORDERED_DENSE_HUGE_PAGE_ALLOCATOR_H
 
 // A separate header rather than a section of unordered_dense.h, because it needs <sys/mman.h>.
@@ -78,8 +79,8 @@ inline namespace ANKERL_UNORDERED_DENSE_NAMESPACE {
 // from glibc, which `madvise`s the *heap* so that neighbouring small blocks share an extent
 // (`GLIBC_TUNABLES=glibc.malloc.hugetlb=1`, glibc 2.35 and later) -- an allocator that owns only its
 // own blocks has no neighbour to share with. So this pays off once the blocks themselves are 2 MB:
-// an index of about 370000 entries and up, a `std::vector` of values from 2 MB / sizeof(value_type)
-// entries and up. Below that, the environment route is the one that works, and the "Huge Pages"
+// an index from about 210000 entries (32768 groups of 88 bytes, 2.9 MB), a `std::vector` of values
+// from 2 MB / sizeof(value_type) entries and up. Below that, the environment route is the one that works, and the "Huge Pages"
 // section of https://github.com/martinus/unordered_dense/blob/main/doc/usage.md says so.
 //
 // What it costs. Every block is rounded up to 2 MB, and under `MADV_HUGEPAGE` touching one byte of
@@ -197,11 +198,11 @@ private:
             ::munmap(raw, head);
         }
         if (tail != 0) {
-            ::munmap(reinterpret_cast<void*>(aligned + len),
-                     tail); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast,performance-no-int-to-ptr)
+            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast,performance-no-int-to-ptr)
+            ::munmap(reinterpret_cast<void*>(aligned + len), tail);
         }
-        auto* block =
-            reinterpret_cast<void*>(aligned); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast,performance-no-int-to-ptr)
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast,performance-no-int-to-ptr)
+        auto* block = reinterpret_cast<void*>(aligned);
         ::madvise(block, len, MADV_HUGEPAGE);
         return block;
     }
@@ -214,7 +215,10 @@ private:
 namespace huge_page {
 
 template <class Key, class T, class Hash = hash<Key>, class KeyEqual = std::equal_to<Key>, class Bucket = bucket_type::group>
-using map = detail::table<Key, T, Hash, KeyEqual, huge_page_allocator<std::pair<Key, T>>, Bucket, false>;
+using map = unordered_dense::map<Key, T, Hash, KeyEqual, huge_page_allocator<std::pair<Key, T>>, Bucket>;
+
+template <class Key, class Hash = hash<Key>, class KeyEqual = std::equal_to<Key>, class Bucket = bucket_type::group>
+using set = unordered_dense::set<Key, Hash, KeyEqual, huge_page_allocator<Key>, Bucket>;
 
 // The segment size is worth setting here, and is not defaulted to a large one: a segment is
 // allocated whole, so a 16 MB default would cost a map with ten elements 16 MB. The default gets
@@ -227,30 +231,16 @@ template <class Key,
           class KeyEqual = std::equal_to<Key>,
           class Bucket = bucket_type::group,
           std::size_t MaxSegmentSizeBytes = default_segment_size_bytes>
-using segmented_map = detail::table<
-    Key,
-    T,
-    Hash,
-    KeyEqual,
-    detail::segmented_container_for<std::pair<Key, T>, huge_page_allocator<std::pair<Key, T>>, MaxSegmentSizeBytes>,
-    Bucket,
-    true>;
-
-template <class Key, class Hash = hash<Key>, class KeyEqual = std::equal_to<Key>, class Bucket = bucket_type::group>
-using set = detail::table<Key, void, Hash, KeyEqual, huge_page_allocator<Key>, Bucket, false>;
+using segmented_map = unordered_dense::
+    segmented_map<Key, T, Hash, KeyEqual, huge_page_allocator<std::pair<Key, T>>, Bucket, MaxSegmentSizeBytes>;
 
 template <class Key,
           class Hash = hash<Key>,
           class KeyEqual = std::equal_to<Key>,
           class Bucket = bucket_type::group,
           std::size_t MaxSegmentSizeBytes = default_segment_size_bytes>
-using segmented_set = detail::table<Key,
-                                    void,
-                                    Hash,
-                                    KeyEqual,
-                                    detail::segmented_container_for<Key, huge_page_allocator<Key>, MaxSegmentSizeBytes>,
-                                    Bucket,
-                                    true>;
+using segmented_set =
+    unordered_dense::segmented_set<Key, Hash, KeyEqual, huge_page_allocator<Key>, Bucket, MaxSegmentSizeBytes>;
 
 } // namespace huge_page
 
